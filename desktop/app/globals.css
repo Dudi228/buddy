@@ -6,6 +6,10 @@ header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid
 .brand { margin: 0 auto 0 0; display: inline-flex; align-items: center; gap: 8px; line-height: 1; }
 .brand img { display: block; }
 header { flex-wrap: wrap; }
+.difficulty { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid #dedbd2; border-radius: 10px; background: #fbfaf6; }
+.difficulty button { padding: 8px 14px; font-size: 14px; font-weight: 600; background: transparent; color: #625f57; }
+.difficulty button.selected { background: #3e5b4b; color: #fff; }
+.difficulty button:disabled { opacity: .55; }
 .conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
 .empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
 .starter-topic { max-width: 560px; margin: 24px auto 0; padding: 18px 20px; border: 1px solid #dedbd2; border-radius: 14px; background: #fbfaf6; text-align: center; }

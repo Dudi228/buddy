@@ -1247,3 +1247,112 @@ test("[SD-023] ignores a delayed draft after cancel and updates a newer draft", 
     await rm(scratch, { recursive: true, force: true });
   }
 });
+
+test("[SD-024] switching to complex keeps feed and history and does not start recording or requests", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let replies = 0;
+    let transcribes = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+      if (request.url().includes("/v1/transcribe")) transcribes += 1;
+    });
+
+    const firstReply = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/v1/replies") && response.status() === 200,
+    );
+    await page.getByRole("button", { name: "Записать" }).click();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await firstReply;
+    await expect(page.locator(".message.user")).toHaveCount(1);
+    await expect(page.locator(".message.buddy")).toHaveCount(1);
+
+    const simpleButton = page.getByRole("button", { name: "Простая речь" });
+    const complexButton = page.getByRole("button", { name: "Сложная речь" });
+    await expect(simpleButton).toHaveAttribute("aria-pressed", "true");
+    await expect(complexButton).toHaveAttribute("aria-pressed", "false");
+
+    const repliesBefore = replies;
+    const transcribesBefore = transcribes;
+    await complexButton.click();
+
+    await expect(complexButton).toHaveAttribute("aria-pressed", "true");
+    await expect(simpleButton).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".message.user")).toHaveCount(1);
+    await expect(page.locator(".message.buddy")).toHaveCount(1);
+    await expect(page.getByText("I like to practice English")).toBeVisible();
+    await expect(page.getByText("That sounds great!")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toHaveCount(0);
+    expect(replies).toBe(repliesBefore);
+    expect(transcribes).toBe(transcribesBefore);
+
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await page.keyboard.up("Space");
+  } finally {
+    await closeBuddy(app, "SD-024");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-030] switching from complex to simple keeps feed and history and does not start recording or requests", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let replies = 0;
+    let transcribes = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+      if (request.url().includes("/v1/transcribe")) transcribes += 1;
+    });
+
+    const firstReply = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/v1/replies") && response.status() === 200,
+    );
+    await page.getByRole("button", { name: "Записать" }).click();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await firstReply;
+    await expect(page.locator(".message.buddy")).toHaveCount(1);
+
+    const simpleButton = page.getByRole("button", { name: "Простая речь" });
+    const complexButton = page.getByRole("button", { name: "Сложная речь" });
+    await complexButton.click();
+    await expect(complexButton).toHaveAttribute("aria-pressed", "true");
+
+    const repliesBefore = replies;
+    const transcribesBefore = transcribes;
+    await simpleButton.click();
+
+    await expect(simpleButton).toHaveAttribute("aria-pressed", "true");
+    await expect(complexButton).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".message.user")).toHaveCount(1);
+    await expect(page.locator(".message.buddy")).toHaveCount(1);
+    await expect(page.getByText("I like to practice English")).toBeVisible();
+    await expect(page.getByText("That sounds great!")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toHaveCount(0);
+    expect(replies).toBe(repliesBefore);
+    expect(transcribes).toBe(transcribesBefore);
+  } finally {
+    await closeBuddy(app, "SD-030");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});

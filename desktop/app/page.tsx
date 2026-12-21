@@ -5,6 +5,7 @@ import { pickStarterTopic } from './starter-topics';
 
 type Message = { role: 'user' | 'buddy'; text: string };
 type Status = 'ready' | 'recording' | 'transcribing' | 'generatingReply';
+type SpeechDifficulty = 'simple' | 'complex';
 type FailedTranscription = { audio: Blob; history: Message[]; retryable: boolean };
 type FailedReply = { transcript: string; history: Message[] };
 
@@ -54,6 +55,7 @@ function retryableStatus(status: number): boolean {
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus] = useState<Status>('ready');
+  const [difficulty, setDifficulty] = useState<SpeechDifficulty>('simple');
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [failedTranscription, setFailedTranscription] = useState<FailedTranscription | null>(null);
@@ -217,7 +219,7 @@ export default function Home() {
     }, draftTickMs);
   };
 
-  const requestReply = async (transcript: string, history: Message[]) => {
+  const requestReply = async (transcript: string, history: Message[], difficultyValue: SpeechDifficulty) => {
     setStatus('generatingReply');
     statusRef.current = 'generatingReply';
     setNotice('');
@@ -225,7 +227,7 @@ export default function Home() {
       const response = await fetch('/v1/replies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transcript, history }),
+        body: JSON.stringify({ transcript, history, difficulty: difficultyValue }),
       });
       if (!response.ok) throw new TurnFailure(retryableStatus(response.status));
       const result = await response.json() as { reply?: string };
@@ -277,7 +279,7 @@ export default function Home() {
       setDraft(null);
       setFailedTranscription(null);
       setMessages([...history, { role: 'user', text: transcript }]);
-      void requestReply(transcript, history);
+      void requestReply(transcript, history, difficulty);
     } catch (error) {
       const retryable = error instanceof TurnFailure ? error.retryable : true;
       setDraft(null);
@@ -481,6 +483,22 @@ export default function Home() {
         <img src="/brand/bear.webp" width="51" height="56" alt="" />
         <img src="/brand/buddy.svg" width="116" height="40" alt="" />
       </h1>
+      <div className="difficulty" role="group" aria-label="Сложность речи Buddy">
+        <button
+          type="button"
+          className={difficulty === 'simple' ? 'selected' : ''}
+          aria-pressed={difficulty === 'simple'}
+          disabled={status !== 'ready'}
+          onClick={(event) => { setDifficulty('simple'); event.currentTarget.blur(); }}
+        >Простая речь</button>
+        <button
+          type="button"
+          className={difficulty === 'complex' ? 'selected' : ''}
+          aria-pressed={difficulty === 'complex'}
+          disabled={status !== 'ready'}
+          onClick={(event) => { setDifficulty('complex'); event.currentTarget.blur(); }}
+        >Сложная речь</button>
+      </div>
       {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
     </header>
     <section className="conversation" aria-live="polite">
@@ -498,7 +516,7 @@ export default function Home() {
       <button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={busy || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>
       {failedTranscription?.retryable && <button onClick={() => void transcribeFinal(failedTranscription.audio, failedTranscription.history)} disabled={busy}>Повторить</button>}
       {failedTranscription && !failedTranscription.retryable && <button onClick={() => setFailedTranscription(null)} disabled={busy}>Записать заново</button>}
-      {failedReply && <button onClick={() => void requestReply(failedReply.transcript, failedReply.history)} disabled={busy}>Повторить</button>}
+      {failedReply && <button onClick={() => void requestReply(failedReply.transcript, failedReply.history, difficulty)} disabled={busy}>Повторить</button>}
       <span>{statusText}</span>
       <small className="groq-notice">{growthNotice}</small>
       {notice && <small>{notice}</small>}

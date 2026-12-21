@@ -19,6 +19,7 @@ type fakeAI struct {
 	transcript, reply string
 	calls             []string
 	mode              string
+	difficulty        SpeechDifficulty
 	err               error
 	replyErr          error
 }
@@ -29,9 +30,10 @@ func (f *fakeAI) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, difficulty SpeechDifficulty) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
+	f.difficulty = difficulty
 	if f.replyErr != nil {
 		return "", f.replyErr
 	}
@@ -252,6 +254,9 @@ func TestReplySuccess(t *testing.T) {
 	if len(fake.history) != 2 || fake.history[0].Text != "Earlier" || len(fake.calls) != 1 || fake.calls[0] != "reply" {
 		t.Fatalf("fake=%+v", fake)
 	}
+	if fake.difficulty != DifficultySimple {
+		t.Fatalf("difficulty=%q", fake.difficulty)
+	}
 	if got := rr.Header().Get("X-E2E-History"); got != fake.header {
 		t.Fatalf("X-E2E-History=%q want %q", got, fake.header)
 	}
@@ -279,6 +284,53 @@ func TestReplyRejectsBeforeAI(t *testing.T) {
 				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 			}
 			if got := decodeBody(t, rr); got["code"] != tc.code || len(fake.calls) != 0 {
+				t.Fatalf("code=%v calls=%v", got, fake.calls)
+			}
+		})
+	}
+}
+
+func TestReplyDifficulty(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want SpeechDifficulty
+	}{
+		{"explicit simple", `{"transcript":"hi","history":[],"difficulty":"simple"}`, DifficultySimple},
+		{"explicit complex", `{"transcript":"hi","history":[],"difficulty":"complex"}`, DifficultyComplex},
+		{"missing defaults to simple", `{"transcript":"hi","history":[]}`, DifficultySimple},
+		{"empty defaults to simple", `{"transcript":"hi","history":[],"difficulty":""}`, DifficultySimple},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "hi", reply: "ok"}
+			rr := httptest.NewRecorder()
+			newReplyHandler(fake).ServeHTTP(rr, replyRequest(t, tc.body, "application/json"))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			if len(fake.calls) != 1 || fake.difficulty != tc.want {
+				t.Fatalf("calls=%v difficulty=%q want %q", fake.calls, fake.difficulty, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplyRejectsUnknownDifficultyBeforeAI(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"unknown value", `{"transcript":"hi","history":[],"difficulty":"hard"}`},
+		{"wrong type", `{"transcript":"hi","history":[],"difficulty":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "hi", reply: "ok"}
+			rr := httptest.NewRecorder()
+			newReplyHandler(fake).ServeHTTP(rr, replyRequest(t, tc.body, "application/json"))
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			if got := decodeBody(t, rr); got["code"] != "invalid_request" || len(fake.calls) != 0 {
 				t.Fatalf("code=%v calls=%v", got, fake.calls)
 			}
 		})

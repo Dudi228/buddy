@@ -143,12 +143,61 @@ func TestGroqReplyContract(t *testing.T) {
 				t.Errorf("role %d = %q", i, payload.Messages[i].Role)
 			}
 		}
+		if payload.Messages[0].Content != simpleReplyPrompt {
+			t.Errorf("system prompt = %q", payload.Messages[0].Content)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.")
+	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", DifficultySimple)
 	if err != nil || got != "Nice!" {
 		t.Fatalf("Reply = %q, %v", got, err)
+	}
+}
+
+func TestGroqReplyPromptsByDifficulty(t *testing.T) {
+	prompts := map[SpeechDifficulty]string{}
+	for _, difficulty := range []SpeechDifficulty{DifficultySimple, DifficultyComplex} {
+		difficulty := difficulty
+		client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var payload struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if len(payload.Messages) == 0 || payload.Messages[0].Role != "system" {
+				t.Fatalf("payload = %+v", payload)
+			}
+			prompts[difficulty] = payload.Messages[0].Content
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+		}))
+		if _, err := client.Reply(context.Background(), nil, "Hello", difficulty); err != nil {
+			t.Fatalf("Reply(%s): %v", difficulty, err)
+		}
+	}
+
+	simple := prompts[DifficultySimple]
+	complex := prompts[DifficultyComplex]
+	if simple == "" || complex == "" {
+		t.Fatalf("prompts=%v", prompts)
+	}
+	if simple == complex {
+		t.Fatalf("prompts must differ: %q", simple)
+	}
+	for _, needle := range []string{"short phrases", "everyday vocabulary", "in English", "Do not correct or explain the user's English"} {
+		if !strings.Contains(simple, needle) {
+			t.Errorf("simple prompt missing %q: %q", needle, simple)
+		}
+	}
+	for _, needle := range []string{"more varied vocabulary", "more developed formulations", "in English", "Do not correct or explain the user's English"} {
+		if !strings.Contains(complex, needle) {
+			t.Errorf("complex prompt missing %q: %q", needle, complex)
+		}
 	}
 }
 

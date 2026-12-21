@@ -21,9 +21,27 @@ const (
 	maxTranscript  = 16 << 10
 )
 
+type SpeechDifficulty string
+
+const (
+	DifficultySimple  SpeechDifficulty = "simple"
+	DifficultyComplex SpeechDifficulty = "complex"
+)
+
+func normalizeDifficulty(value string) (SpeechDifficulty, bool) {
+	switch SpeechDifficulty(value) {
+	case "":
+		return DifficultySimple, true
+	case DifficultySimple, DifficultyComplex:
+		return SpeechDifficulty(value), true
+	default:
+		return "", false
+	}
+}
+
 type TurnAI interface {
 	Transcribe(context.Context, []byte) (string, error)
-	Reply(context.Context, []DialogueMessage, string) (string, error)
+	Reply(context.Context, []DialogueMessage, string, SpeechDifficulty) (string, error)
 }
 
 type turnHistoryObserver interface {
@@ -106,13 +124,15 @@ func newReplyHandler(ai TurnAI) http.Handler {
 		var request struct {
 			Transcript string            `json:"transcript"`
 			History    []DialogueMessage `json:"history"`
+			Difficulty string            `json:"difficulty"`
 		}
 		if err := json.Unmarshal(body, &request); err != nil {
 			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
 			return
 		}
 		transcript := strings.TrimSpace(request.Transcript)
-		if transcript == "" || len(transcript) > maxTranscript || !validHistory(request.History) {
+		difficulty, ok := normalizeDifficulty(strings.TrimSpace(request.Difficulty))
+		if transcript == "" || len(transcript) > maxTranscript || !validHistory(request.History) || !ok {
 			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
 			return
 		}
@@ -120,7 +140,7 @@ func newReplyHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), request.History, transcript)
+		reply, err := ai.Reply(r.Context(), request.History, transcript, difficulty)
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return
