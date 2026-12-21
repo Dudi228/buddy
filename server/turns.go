@@ -37,9 +37,22 @@ type turnError struct {
 
 func (e turnError) Error() string { return e.code }
 
-func newTurnHandler(ai TurnAI) http.Handler {
+type transcribeModeKey struct{}
+
+func withTranscribeMode(ctx context.Context, mode string) context.Context {
+	return context.WithValue(ctx, transcribeModeKey{}, mode)
+}
+
+func transcribeMode(ctx context.Context) string {
+	if mode, ok := ctx.Value(transcribeModeKey{}).(string); ok && mode != "" {
+		return mode
+	}
+	return "final"
+}
+
+func newTranscribeHandler(ai TurnAI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		audio, history, err := parseTurn(r)
+		audio, err := parseAudio(r)
 		if err != nil {
 			writeTurnError(w, err)
 			return
@@ -48,102 +61,135 @@ func newTurnHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
 			return
 		}
-		transcript, err := ai.Transcribe(r.Context(), audio)
+		mode := r.URL.Query().Get("mode")
+		if mode != "draft" {
+			mode = "final"
+		}
+		ctx := withTranscribeMode(r.Context(), mode)
+		normalized, err := normalizeAudio(ctx, audio)
+		if err != nil {
+			writeTurnError(w, mapNormalizeError(err))
+			return
+		}
+		transcript, err := ai.Transcribe(ctx, normalized)
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return
 		}
 		transcript = strings.TrimSpace(transcript)
-		if transcript == "" {
-			writeTurnError(w, turnError{"empty_transcript", http.StatusUnprocessableEntity})
-			return
-		}
 		if len(transcript) > maxTranscript {
-			writeTurnError(w, turnError{"invalid_transcript", http.StatusUnprocessableEntity})
+			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), history, transcript)
+		writeJSON(w, http.StatusOK, struct {
+			Transcript string `json:"transcript"`
+		}{transcript})
+	})
+}
+
+func newReplyHandler(ai TurnAI) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "application/json" {
+			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxTurnBody+1))
+		if err != nil {
+			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
+			return
+		}
+		if len(body) > maxTurnBody {
+			writeTurnError(w, turnError{"request_too_large", http.StatusRequestEntityTooLarge})
+			return
+		}
+		var request struct {
+			Transcript string            `json:"transcript"`
+			History    []DialogueMessage `json:"history"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
+			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
+			return
+		}
+		transcript := strings.TrimSpace(request.Transcript)
+		if transcript == "" || len(transcript) > maxTranscript || !validHistory(request.History) {
+			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
+			return
+		}
+		if ai == nil {
+			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
+			return
+		}
+		reply, err := ai.Reply(r.Context(), request.History, transcript)
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return
-		}
-		if observer, ok := ai.(turnHistoryObserver); ok {
-			w.Header().Set("X-E2E-History", observer.turnHistory())
 		}
 		reply = strings.TrimSpace(reply)
 		if reply == "" {
 			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
-			Transcript string `json:"transcript"`
-			Reply      string `json:"reply"`
-		}{transcript, reply})
+		if observer, ok := ai.(turnHistoryObserver); ok {
+			w.Header().Set("X-E2E-History", observer.turnHistory())
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Reply string `json:"reply"`
+		}{reply})
 	})
 }
 
-func parseTurn(r *http.Request) ([]byte, []DialogueMessage, error) {
+func parseAudio(r *http.Request) ([]byte, error) {
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+		return nil, turnError{"invalid_request", http.StatusBadRequest}
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTurnBody+1))
 	if err != nil {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+		return nil, turnError{"invalid_request", http.StatusBadRequest}
 	}
 	if len(body) > maxTurnBody {
-		return nil, nil, turnError{"request_too_large", http.StatusRequestEntityTooLarge}
+		return nil, turnError{"request_too_large", http.StatusRequestEntityTooLarge}
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
 	var audio []byte
-	var history []DialogueMessage
-	seenAudio, seenHistory := false, false
+	seenAudio := false
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+			return nil, turnError{"invalid_request", http.StatusBadRequest}
 		}
-		switch part.FormName() {
-		case "audio":
-			if seenAudio {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
-			}
-			seenAudio = true
-			if !supportedAudio(part) {
-				return nil, nil, turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
-			}
-			audio, err = io.ReadAll(io.LimitReader(part, maxTurnAudio+1))
-			if err != nil {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
-			}
-			if len(audio) > maxTurnAudio {
-				return nil, nil, turnError{"audio_too_large", http.StatusRequestEntityTooLarge}
-			}
-		case "history":
-			if seenHistory {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
-			}
-			seenHistory = true
-			data, readErr := io.ReadAll(io.LimitReader(part, maxTurnHistory+1))
-			if readErr != nil || len(data) > maxTurnHistory || json.Unmarshal(data, &history) != nil {
-				return nil, nil, turnError{"invalid_history", http.StatusBadRequest}
-			}
+		if part.FormName() != "audio" {
+			continue
+		}
+		if seenAudio {
+			return nil, turnError{"invalid_request", http.StatusBadRequest}
+		}
+		seenAudio = true
+		if !supportedAudio(part) {
+			return nil, turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
+		}
+		audio, err = io.ReadAll(io.LimitReader(part, maxTurnAudio+1))
+		if err != nil {
+			return nil, turnError{"invalid_request", http.StatusBadRequest}
+		}
+		if len(audio) > maxTurnAudio {
+			return nil, turnError{"audio_too_large", http.StatusRequestEntityTooLarge}
 		}
 	}
-	if !seenAudio || len(audio) == 0 || !seenHistory || !validHistory(history) {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+	if !seenAudio || len(audio) == 0 {
+		return nil, turnError{"invalid_request", http.StatusBadRequest}
 	}
-	return audio, history, nil
+	return audio, nil
 }
 
 func supportedAudio(part *multipart.Part) bool {
 	mediaType, _, err := mime.ParseMediaType(part.Header.Get("Content-Type"))
 	filename := strings.ToLower(part.FileName())
-	return err == nil && (mediaType == "audio/webm" || mediaType == "audio/webm;codecs=opus") && strings.HasSuffix(filename, ".webm")
+	return err == nil && mediaType == "audio/webm" && strings.HasSuffix(filename, ".webm")
 }
 
 func validHistory(history []DialogueMessage) bool {
@@ -172,6 +218,22 @@ func mapAIError(err error) turnError {
 	default:
 		return turnError{"upstream_error", http.StatusBadGateway}
 	}
+}
+
+func mapNormalizeError(err error) turnError {
+	if errors.Is(err, errInvalidAudio) {
+		return turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return turnError{"timeout", http.StatusGatewayTimeout}
+	}
+	return turnError{"upstream_error", http.StatusBadGateway}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(payload)
 }
 
 func writeTurnError(w http.ResponseWriter, cause error) {

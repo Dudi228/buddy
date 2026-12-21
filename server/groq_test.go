@@ -37,8 +37,8 @@ func TestDigitalSilenceSkipsGroq(t *testing.T) {
 		t.Error("silent audio reached the provider")
 	}))
 	rr := httptest.NewRecorder()
-	newTurnHandler(client).ServeHTTP(rr, turnRequest(t, audioFixture(t, "digital-silence.webm"), `[]`, "multipart/form-data"))
-	if rr.Code != 422 || !strings.Contains(rr.Body.String(), `"code":"empty_transcript"`) {
+	newTranscribeHandler(client).ServeHTTP(rr, transcribeRequest(t, audioFixture(t, "digital-silence.webm")))
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"transcript":""`) {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
 }
@@ -85,42 +85,34 @@ func TestTurnGroqTranscriptionOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream string
 		wantStatus     int
+		wantTranscript string
 	}{
-		{"missing text", `{}`, 502},
-		{"null text", `{"text":null}`, 502},
-		{"empty text", `{"text":""}`, 422},
-		{"blank text", `{"text":"  "}`, 422},
-		{"no speech in any segment", `{"text":"Thank you","segments":[{"no_speech_prob":0.94},{"no_speech_prob":0.89}]}`, 422},
-		{"spoken short phrase", `{"text":"Thank you","segments":[{"no_speech_prob":0.98},{"no_speech_prob":0.02}]}`, 200},
-		{"unknown confidence", `{"text":"Thank you","segments":[{}]}`, 200},
+		{"missing text", `{}`, 502, ""},
+		{"null text", `{"text":null}`, 502, ""},
+		{"empty text", `{"text":""}`, 200, ""},
+		{"blank text", `{"text":"  "}`, 200, ""},
+		{"no speech in any segment", `{"text":"Thank you","segments":[{"no_speech_prob":0.94},{"no_speech_prob":0.89}]}`, 200, ""},
+		{"spoken short phrase", `{"text":"Thank you","segments":[{"no_speech_prob":0.98},{"no_speech_prob":0.02}]}`, 200, "Thank you"},
+		{"unknown confidence", `{"text":"Thank you","segments":[{}]}`, 200, "Thank you"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var chatCalls int
 			client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/openai/v1/audio/transcriptions" {
 					io.WriteString(w, tc.upstream)
 					return
 				}
-				chatCalls++
-				io.WriteString(w, `{"choices":[{"message":{"content":"You're welcome!"}}]}`)
+				t.Errorf("unexpected chat call %s", r.URL.Path)
 			}))
 			rr := httptest.NewRecorder()
-			newTurnHandler(client).ServeHTTP(rr, turnRequest(t, audioFixture(t, "electron-synthetic.webm"), `[]`, "multipart/form-data"))
+			newTranscribeHandler(client).ServeHTTP(rr, transcribeRequest(t, audioFixture(t, "electron-synthetic.webm")))
 			if rr.Code != tc.wantStatus {
 				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 			}
-			switch tc.wantStatus {
-			case 200:
-				if chatCalls != 1 || !strings.Contains(rr.Body.String(), `"transcript":"Thank you"`) {
-					t.Fatalf("calls=%d body=%s", chatCalls, rr.Body.String())
-				}
-			case 422:
-				if chatCalls != 0 || !strings.Contains(rr.Body.String(), `"code":"empty_transcript"`) {
-					t.Fatalf("calls=%d body=%s", chatCalls, rr.Body.String())
-				}
-			case 502:
-				if chatCalls != 0 {
-					t.Fatalf("unexpected chat calls=%d", chatCalls)
+			if tc.wantStatus == 200 {
+				var got struct{ Transcript string `json:"transcript"` }
+				json.Unmarshal(rr.Body.Bytes(), &got)
+				if got.Transcript != tc.wantTranscript {
+					t.Fatalf("transcript=%q want %q", got.Transcript, tc.wantTranscript)
 				}
 			}
 		})

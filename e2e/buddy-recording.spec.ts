@@ -146,13 +146,13 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
 
     await expect(
       page.getByText(
-        "Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.",
+        "Во время записи аудио и текст диалога передаются в Groq для распознавания и подготовки ответа.",
       ),
     ).toBeVisible();
     await page.locator(".conversation").click();
     const turns: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+      if (request.url().endsWith("/v1/replies")) turns.push(request.method());
     });
     await page.keyboard.down("Space");
     await expect(
@@ -161,7 +161,7 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
     await page.waitForTimeout(150);
     expect(turns).toEqual([]);
     const response = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.keyboard.up("Space");
     await response;
@@ -189,13 +189,13 @@ test("[SD-006] sends ordered history on the second voice turn", async () => {
     const page = await app.firstWindow();
     const requests: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) requests.push(request.method());
+      if (request.url().endsWith("/v1/replies")) requests.push(request.method());
     });
 
     await page.locator(".conversation").click();
     const firstResponse = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/v1/turns") && response.status() === 200,
+        response.url().endsWith("/v1/replies") && response.status() === 200,
     );
     await page.keyboard.down("Space");
     await expect(
@@ -207,7 +207,7 @@ test("[SD-006] sends ordered history on the second voice turn", async () => {
 
     const secondResponse = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/v1/turns") && response.status() === 200,
+        response.url().endsWith("/v1/replies") && response.status() === 200,
     );
     await page.keyboard.down("Space");
     await expect(
@@ -251,14 +251,14 @@ test("[SD-003] sends a non-empty recording from the screen button", async () => 
     const page = await app.firstWindow();
     const turns: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+      if (request.url().endsWith("/v1/replies")) turns.push(request.method());
     });
     await page.getByRole("button", { name: "Записать" }).click();
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
     ).toBeVisible();
     const response = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
     await response;
@@ -302,7 +302,7 @@ test("[SD-004] rejects no-byte recording without POST", async () => {
     await page.reload();
     const turns: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+      if (request.url().includes("/v1/transcribe") || request.url().endsWith("/v1/replies")) turns.push(request.method());
     });
     await page.getByRole("button", { name: "Записать" }).click();
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
@@ -328,7 +328,7 @@ test("[SD-007] retries the same failed turn without duplicating history", async 
     const page = await app.firstWindow();
     const statuses: number[] = [];
     page.on("response", (response) => {
-      if (response.url().endsWith("/v1/turns")) statuses.push(response.status());
+      if (response.url().endsWith("/v1/transcribe")) statuses.push(response.status());
     });
     const sendRecording = async () => {
       await page.locator(".conversation").click();
@@ -346,7 +346,7 @@ test("[SD-007] retries the same failed turn without duplicating history", async 
     await expect(transcript).toHaveCount(1);
     await expect(firstReply).toBeVisible();
     await retry.click();
-    // The Go fake only accepts the retry if the audio digest and parsed history match.
+    // The Go fake only accepts the retry if the audio digest matches the failed recording.
     await expect(page.getByText("I remember your English practice.", { exact: true })).toHaveCount(1);
     await expect(transcript).toHaveCount(2);
     await expect(firstReply).toHaveCount(1);
@@ -369,8 +369,10 @@ test("[SD-008] offers a new recording for an empty transcript", async () => {
     app = await launchBuddy(join(scratch, "electron-profile"));
     const page = await app.firstWindow();
     let posts = 0;
+    let replies = 0;
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) posts += 1;
+      if (request.url().endsWith("/v1/transcribe")) posts += 1;
+      if (request.url().endsWith("/v1/replies")) replies += 1;
     });
     await page.getByRole("button", { name: "Записать" }).click();
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
@@ -382,6 +384,7 @@ test("[SD-008] offers a new recording for an empty transcript", async () => {
     ).toBeVisible();
     await expect(page.locator(".message")).toHaveCount(0);
     expect(posts).toBe(1);
+    expect(replies).toBe(0);
   } finally {
     delete process.env.BUDDY_E2E_EMPTY_TRANSCRIPT;
     await closeBuddy(app, "SD-008");
@@ -453,7 +456,7 @@ test("[SD-010] starts from own topic while a starter question is shown", async (
     ).toBeVisible();
     await expect(starter).toBeVisible();
     const responsePromise = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.keyboard.up("Space");
     const response = await responsePromise;
@@ -480,7 +483,7 @@ test("[SD-010] starts from own topic while a starter question is shown", async (
 async function sendFirstVoiceTurn(page: Page): Promise<void> {
   await page.locator(".conversation").click();
   const response = page.waitForResponse(
-    (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
   );
   await page.keyboard.down("Space");
   await expect(
@@ -569,7 +572,7 @@ test("[SD-014] confirms copy and returns the label without touching the clipboar
 
     // Copying must not alter the dialogue history sent with the next turn.
     const responsePromise = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.locator(".conversation").click();
     await page.keyboard.down("Space");
@@ -674,14 +677,14 @@ test("copy stays available while recording and waiting for a reply", async () =>
       app!.evaluate(({ clipboard }) => clipboard.readText());
     const turns: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+      if (request.url().endsWith("/v1/replies")) turns.push(request.method());
     });
     await page.evaluate(() => {
       const state = window as unknown as { turnFetchCount: number };
       state.turnFetchCount = 0;
       const originalFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
-        if (String(input).includes("/v1/turns")) {
+        if (String(input).includes("/v1/replies")) {
           state.turnFetchCount += 1;
           await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
         }
@@ -717,7 +720,7 @@ test("copy stays available while recording and waiting for a reply", async () =>
     expect(turns).toEqual([]);
 
     await page.keyboard.up("Space");
-    await expect(page.getByText("Ждём ответ Buddy…")).toBeVisible();
+    await expect(page.getByText("Buddy готовит ответ")).toBeVisible();
     await expect(buddyCopy).toBeEnabled();
     await buddyCopy.click();
     await expect(buddyCopy).toHaveText("Скопировано");
@@ -764,6 +767,482 @@ test("denial and early keyup leave recording inactive", async () => {
     await expect(page.getByRole("button", { name: "Записать" })).toBeVisible();
   } finally {
     if (app) await app.close();
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+const groqNotice =
+  "Во время записи аудио и текст диалога передаются в Groq для распознавания и подготовки ответа.";
+
+test("[SD-016] shows a draft during space and button recording", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let replies = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+    });
+    await expect(page.getByText(groqNotice)).toBeVisible();
+
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toBeVisible({ timeout: 6000 });
+    await expect(page.locator(".draft")).toContainText("I like to");
+    expect(replies).toBe(0);
+    expect(await page.locator(".message").count()).toBe(0);
+    await expect(page.getByText(groqNotice)).toBeVisible();
+    await page.keyboard.up("Space");
+    await expect(page.getByText("That sounds great!")).toBeVisible();
+    expect(replies).toBe(1);
+
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toBeVisible({ timeout: 6000 });
+    await expect(page.getByText(groqNotice)).toBeVisible();
+    expect(replies).toBe(1);
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await expect(page.locator(".message.buddy")).toHaveCount(2, {
+      timeout: 6000,
+    });
+  } finally {
+    await closeBuddy(app, "SD-016");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-017] updates one draft and skips requests during pause", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      (window as unknown as { __buddySpeechLevel: number }).__buddySpeechLevel = 0.3;
+      class MockAnalyser {
+        fftSize = 1024;
+        getFloatTimeDomainData(array: Float32Array) {
+          const level =
+            (window as unknown as { __buddySpeechLevel: number })
+              .__buddySpeechLevel ?? 0;
+          for (let i = 0; i < array.length; i += 1) array[i] = level;
+        }
+      }
+      class MockAudioContext {
+        state = "running";
+        createMediaStreamSource() {
+          return { connect() {}, disconnect() {} };
+        }
+        createAnalyser() {
+          return new MockAnalyser();
+        }
+        resume() {
+          return Promise.resolve();
+        }
+        close() {
+          return Promise.resolve();
+        }
+      }
+      (
+        window as unknown as { AudioContext: typeof MockAudioContext }
+      ).AudioContext = MockAudioContext;
+    });
+    await page.reload();
+    let transcribeRequests = 0;
+    let replies = 0;
+    page.on("request", (request) => {
+      if (request.url().includes("/v1/transcribe")) transcribeRequests += 1;
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+    });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toContainText("I like to", {
+      timeout: 6000,
+    });
+    const beforePause = transcribeRequests;
+    await page.evaluate(() => {
+      (window as unknown as { __buddySpeechLevel: number }).__buddySpeechLevel = 0;
+    });
+    await page.waitForTimeout(2500);
+    expect(transcribeRequests).toBe(beforePause);
+    expect(replies).toBe(0);
+    await expect(page.locator(".draft")).toContainText("I like to");
+    await expect(page.locator(".message")).toHaveCount(0);
+
+    await page.evaluate(() => {
+      (window as unknown as { __buddySpeechLevel: number }).__buddySpeechLevel = 0.3;
+    });
+    await expect(page.locator(".draft")).toContainText(
+      "I like to practice English",
+      { timeout: 6000 },
+    );
+    await expect(page.locator(".draft")).toHaveCount(1);
+    await expect(page.locator(".message")).toHaveCount(0);
+    expect(replies).toBe(0);
+  } finally {
+    await closeBuddy(app, "SD-017");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-018] shows transcribing and generating statuses and final transcript", async () => {
+  process.env.BUDDY_E2E_FINAL_TRANSCRIBE_DELAY_MS = "1000";
+  process.env.BUDDY_E2E_REPLY_DELAY_MS = "1000";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toBeVisible({ timeout: 6000 });
+    await page.keyboard.up("Space");
+    await expect(page.getByText("Распознаю речь…")).toBeVisible();
+    await expect(page.locator(".draft")).toBeVisible();
+    await expect(
+      page.locator(".message.user").getByText("I like to practice English"),
+    ).toBeVisible({ timeout: 6000 });
+    await expect(page.getByText("Buddy готовит ответ")).toBeVisible();
+    await expect(page.locator(".message.buddy")).toHaveCount(1, {
+      timeout: 6000,
+    });
+    await expect(page.locator(".draft")).toHaveCount(0);
+    await expect(
+      page.locator(".message.buddy").getByText("That sounds great!"),
+    ).toHaveCount(1);
+    const conversationText = await page.locator(".conversation").innerText();
+    expect(conversationText.indexOf("I like to practice English")).toBeLessThan(
+      conversationText.indexOf("That sounds great!"),
+    );
+  } finally {
+    delete process.env.BUDDY_E2E_FINAL_TRANSCRIBE_DELAY_MS;
+    delete process.env.BUDDY_E2E_REPLY_DELAY_MS;
+    await closeBuddy(app, "SD-018");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-019] cancels recording and drops the draft on blur", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let replies = 0;
+    let finalTranscribes = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+      if (request.url().endsWith("/v1/transcribe")) finalTranscribes += 1;
+    });
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toBeVisible({ timeout: 6000 });
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(page.locator(".draft")).toHaveCount(0);
+    await expect(page.locator(".message")).toHaveCount(0);
+    await expect(
+      page.getByText("Запись отменена: окно Buddy больше не активно."),
+    ).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(replies).toBe(0);
+    expect(finalTranscribes).toBe(0);
+  } finally {
+    await closeBuddy(app, "SD-019");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-020] keeps transcript when reply fails and retries only the reply", async () => {
+  process.env.BUDDY_E2E_REPLY_FAIL_ONCE = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let replies = 0;
+    let finalTranscribes = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+      if (request.url().endsWith("/v1/transcribe")) finalTranscribes += 1;
+    });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await expect(page.locator(".message.user")).toHaveCount(1, {
+      timeout: 6000,
+    });
+    await expect(
+      page.locator(".message.user").getByText("I like to practice English"),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Повторить" })).toBeVisible();
+    await expect(page.getByText("Не удалось получить ответ Buddy. Попробуйте ещё раз.")).toBeVisible();
+    await expect(page.locator(".message.buddy")).toHaveCount(0);
+    expect(replies).toBe(1);
+    expect(finalTranscribes).toBe(1);
+
+    await page.getByRole("button", { name: "Повторить" }).click();
+    await expect(page.locator(".message.buddy")).toHaveCount(1, {
+      timeout: 6000,
+    });
+    await expect(
+      page.locator(".message.buddy").getByText("That sounds great!"),
+    ).toHaveCount(1);
+    await expect(page.locator(".message.user")).toHaveCount(1);
+    expect(replies).toBe(2);
+    expect(finalTranscribes).toBe(1);
+  } finally {
+    delete process.env.BUDDY_E2E_REPLY_FAIL_ONCE;
+    await closeBuddy(app, "SD-020");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-021] removes draft and asks to record again for empty final transcript", async () => {
+  process.env.BUDDY_E2E_EMPTY_TRANSCRIPT = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let replies = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+    });
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(page.locator(".draft")).toBeVisible({ timeout: 6000 });
+    await page.keyboard.up("Space");
+    await expect(page.locator(".draft")).toHaveCount(0);
+    await expect(page.locator(".message")).toHaveCount(0);
+    await expect(
+      page.getByText("Не удалось разобрать запись. Запишите реплику заново."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Записать заново" }),
+    ).toBeVisible();
+    expect(replies).toBe(0);
+  } finally {
+    delete process.env.BUDDY_E2E_EMPTY_TRANSCRIPT;
+    await closeBuddy(app, "SD-021");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-022] keeps the last draft when an intermediate request fails", async () => {
+  process.env.BUDDY_E2E_DRAFT_FAIL_ONCE = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    const draftStatuses: number[] = [];
+    page.on("response", (response) => {
+      if (response.url().includes("/v1/transcribe?mode=draft")) {
+        draftStatuses.push(response.status());
+      }
+    });
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(page.locator(".draft")).toContainText("I like to", {
+      timeout: 6000,
+    });
+    await expect
+      .poll(() => draftStatuses.some((status) => status >= 500))
+      .toBe(true);
+    await expect(page.locator(".draft")).toContainText("I like to");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".message")).toHaveCount(0);
+    await expect(page.getByText(/Не удалось отправить запись/)).toHaveCount(0);
+
+    await expect(page.locator(".draft")).toContainText(
+      "I like to practice English",
+      { timeout: 6000 },
+    );
+    await expect(page.locator(".draft")).toHaveCount(1);
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+  } finally {
+    delete process.env.BUDDY_E2E_DRAFT_FAIL_ONCE;
+    await closeBuddy(app, "SD-022");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("shows a draft with the timer fallback when AudioContext is unavailable", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "AudioContext", {
+        configurable: true,
+        value: undefined,
+      });
+      Object.defineProperty(window, "webkitAudioContext", {
+        configurable: true,
+        value: undefined,
+      });
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toContainText("I like to", {
+      timeout: 6000,
+    });
+    await expect(page.locator(".message")).toHaveCount(0);
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await expect(page.locator(".message.buddy")).toHaveCount(1, {
+      timeout: 6000,
+    });
+    await expect(page.locator(".draft")).toHaveCount(0);
+  } finally {
+    await closeBuddy(app, "audio-context-fallback");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("blur after stop while MediaRecorder is still flushing cancels the turn", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      const Original = window.MediaRecorder;
+      class DelayedStopRecorder extends Original {
+        stop() {
+          if (this.state !== "recording") return;
+          const originalStop = super.stop.bind(this);
+          setTimeout(() => originalStop(), 250);
+        }
+      }
+      (
+        window as unknown as { MediaRecorder: typeof MediaRecorder }
+      ).MediaRecorder = DelayedStopRecorder;
+    });
+    await page.reload();
+    let finalTranscribes = 0;
+    let replies = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/transcribe")) finalTranscribes += 1;
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+    });
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toBeVisible({ timeout: 6000 });
+    await page.keyboard.up("Space");
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(
+      page.getByText("Запись отменена: окно Buddy больше не активно."),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toHaveCount(0);
+    await page.waitForTimeout(800);
+    await expect(page.locator(".message")).toHaveCount(0);
+    expect(finalTranscribes).toBe(0);
+    expect(replies).toBe(0);
+  } finally {
+    await closeBuddy(app, "blur-during-flush");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-023] ignores a delayed draft after cancel and updates a newer draft", async () => {
+  process.env.BUDDY_E2E_DRAFT_DELAY_MS = "3000";
+  process.env.BUDDY_E2E_DRAFT_STALE = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let replies = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies += 1;
+    });
+    const firstDraftRequest = page.waitForRequest((request) =>
+      request.url().includes("/v1/transcribe?mode=draft"),
+    );
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await firstDraftRequest;
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(page.locator(".draft")).toHaveCount(0);
+    await expect(page.locator(".message")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".draft")).toContainText(
+      "I like to practice English",
+      { timeout: 6000 },
+    );
+    await page.waitForTimeout(2500);
+    await expect(page.locator(".draft")).toContainText(
+      "I like to practice English",
+    );
+    await expect(page.locator(".draft")).not.toContainText("stale draft");
+    await expect(page.locator(".draft")).toHaveCount(1);
+    await expect(page.locator(".message")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    expect(replies).toBe(0);
+  } finally {
+    delete process.env.BUDDY_E2E_DRAFT_DELAY_MS;
+    delete process.env.BUDDY_E2E_DRAFT_STALE;
+    await closeBuddy(app, "SD-023");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }

@@ -96,6 +96,36 @@ func TestMissingStaticFileIs404(t *testing.T) {
 	}
 }
 
+func TestMuxExposesTranscribeAndRepliesRoutes(t *testing.T) {
+	mux := newMuxWithAI(writeWebBuild(t), &fakeAI{transcript: " hi ", reply: "there"})
+
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, transcribeRequest(t, audioFixture(t, "electron-synthetic.webm")))
+	if rr.Code != http.StatusOK || decodeBody(t, rr)["transcript"] != "hi" {
+		t.Fatalf("POST /v1/transcribe status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, replyRequest(t, `{"transcript":"hi","history":[]}`, "application/json"))
+	if rr.Code != http.StatusOK || decodeBody(t, rr)["reply"] != "there" {
+		t.Fatalf("POST /v1/replies status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	for _, path := range []string{"/v1/transcribe", "/v1/replies"} {
+		rr = httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodPost {
+			t.Fatalf("GET %s status=%d allow=%q", path, rr.Code, rr.Header().Get("Allow"))
+		}
+	}
+
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/turns", strings.NewReader("x")))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("legacy /v1/turns status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestRunFailsWithoutWebBuild(t *testing.T) {
 	err := run("127.0.0.1:0", t.TempDir())
 	if err == nil {
