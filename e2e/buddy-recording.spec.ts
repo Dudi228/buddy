@@ -390,6 +390,93 @@ test("[SD-008] offers a new recording for an empty transcript", async () => {
   }
 });
 
+test("[SD-009][SD-011] suggests a starter question and shows another one on request", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+
+    await expect(
+      page.getByText("Чтобы начать, скажите что-нибудь по-английски."),
+    ).toBeVisible();
+    const starter = page.locator(".starter-topic");
+    const question = starter.locator('p[lang="en"]');
+    await expect(starter).toBeVisible();
+    const first = (await question.innerText()).trim();
+    expect(first).not.toBe("");
+    expect(first).toMatch(/^[\x20-\x7e]+$/);
+    expect(first).toContain("?");
+    await expect(page.getByRole("button", { name: "Записать" })).toBeEnabled();
+
+    await page.getByRole("button", { name: "Другая тема" }).click();
+    await expect.poll(async () => (await question.innerText()).trim()).not.toBe(
+      first,
+    );
+    const second = (await question.innerText()).trim();
+    expect(second).toMatch(/^[\x20-\x7e]+$/);
+    expect(second).toContain("?");
+    await expect(page.locator(".message")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Другая тема" }).click();
+    await expect.poll(async () => (await question.innerText()).trim()).not.toBe(
+      second,
+    );
+    await expect(page.locator(".message")).toHaveCount(0);
+  } finally {
+    await closeBuddy(app, "SD-009-SD-011");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-010] starts from own topic while a starter question is shown", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    const starter = page.locator(".starter-topic");
+    await expect(starter).toBeVisible();
+    const questionText = (
+      await starter.locator('p[lang="en"]').innerText()
+    ).trim();
+
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(starter).toBeVisible();
+    const responsePromise = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.keyboard.up("Space");
+    const response = await responsePromise;
+
+    const sentHistory = await response.headerValue("x-e2e-history");
+    expect(sentHistory).not.toBeNull();
+    expect(JSON.parse(sentHistory ?? "null") ?? []).toEqual([]);
+    const postData = await response.request().postData();
+    expect(postData ?? "").not.toContain(questionText);
+    await expect(page.getByText("I like to practice English")).toBeVisible();
+    await expect(page.getByText("That sounds great!")).toBeVisible();
+    await expect(starter).toHaveCount(0);
+    const messagesText = await page.locator(".message").allInnerTexts();
+    expect(messagesText.join("\n")).not.toContain(questionText);
+    const conversationText = await page.locator(".conversation").innerText();
+    expect(conversationText).not.toContain(questionText);
+  } finally {
+    await closeBuddy(app, "SD-010");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("denial and early keyup leave recording inactive", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server: ChildProcess | undefined;
