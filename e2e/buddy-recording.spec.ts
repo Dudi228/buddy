@@ -477,6 +477,268 @@ test("[SD-010] starts from own topic while a starter question is shown", async (
   }
 });
 
+async function sendFirstVoiceTurn(page: Page): Promise<void> {
+  await page.locator(".conversation").click();
+  const response = page.waitForResponse(
+    (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+  );
+  await page.keyboard.down("Space");
+  await expect(
+    page.getByRole("button", { name: "Остановить и отправить" }),
+  ).toBeVisible();
+  await page.keyboard.up("Space");
+  await response;
+  await expect(page.getByText("I like to practice English")).toBeVisible();
+  await expect(page.getByText("That sounds great!")).toBeVisible();
+}
+
+test("[SD-012][SD-013] copies only the text of the chosen message", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await sendFirstVoiceTurn(page);
+
+    const readClipboard = () =>
+      app!.evaluate(({ clipboard }) => clipboard.readText());
+
+    const copyRequests: string[] = [];
+    page.on("request", (request) =>
+      copyRequests.push(`${request.method()} ${request.url()}`),
+    );
+    const feedTexts = () => page.locator(".message p").allInnerTexts();
+    const before = await feedTexts();
+
+    const userCopy = page.locator(".message.user").getByRole("button");
+    await userCopy.click();
+    await expect(userCopy).toHaveText("Скопировано");
+    expect(await readClipboard()).toBe("I like to practice English");
+
+    const buddyCopy = page.locator(".message.buddy").getByRole("button");
+    await buddyCopy.click();
+    await expect(buddyCopy).toHaveText("Скопировано");
+    expect(await readClipboard()).toBe("That sounds great!");
+
+    await expect(userCopy).toHaveText("Копировать");
+    expect(copyRequests).toEqual([]);
+    expect(await feedTexts()).toEqual(before);
+  } finally {
+    await closeBuddy(app, "SD-012-SD-013");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-014] confirms copy and returns the label without touching the clipboard", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await sendFirstVoiceTurn(page);
+
+    const readClipboard = () =>
+      app!.evaluate(({ clipboard }) => clipboard.readText());
+    const button = page.locator(".message.user").getByRole("button");
+    const feedTexts = () => page.locator(".message p").allInnerTexts();
+    const before = await feedTexts();
+
+    await button.click();
+    await expect(button).toHaveText("Скопировано");
+    expect(await readClipboard()).toBe("I like to practice English");
+    expect(await feedTexts()).toEqual(before);
+
+    // A second copy restarts the two-second confirmation label.
+    await page.waitForTimeout(1200);
+    await button.click();
+    await page.waitForTimeout(1200);
+    await expect(button).toHaveText("Скопировано");
+
+    await expect(button).toHaveText("Копировать", { timeout: 4000 });
+    expect(await readClipboard()).toBe("I like to practice English");
+    expect(await feedTexts()).toEqual(before);
+
+    await button.click();
+    await expect(button).toHaveText("Скопировано");
+    expect(await readClipboard()).toBe("I like to practice English");
+
+    // Copying must not alter the dialogue history sent with the next turn.
+    const responsePromise = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await page.keyboard.up("Space");
+    const response = await responsePromise;
+    expect(await response.headerValue("x-e2e-history")).toBe(
+      JSON.stringify([
+        { role: "user", text: "I like to practice English" },
+        { role: "buddy", text: "That sounds great!" },
+      ]),
+    );
+  } finally {
+    await closeBuddy(app, "SD-014");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-015] reports clipboard permission denial without changing clipboard or feed", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await sendFirstVoiceTurn(page);
+
+    await app.evaluate(({ clipboard }) => {
+      clipboard.writeText("previous clipboard text");
+    });
+    await page.evaluate(() => {
+      const state = window as unknown as { clipboardWriteAttempts: number };
+      state.clipboardWriteAttempts = 0;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: () => {
+            state.clipboardWriteAttempts += 1;
+            return Promise.reject(
+              new DOMException("denied", "NotAllowedError"),
+            );
+          },
+        },
+      });
+    });
+
+    const feedTexts = () => page.locator(".message p").allInnerTexts();
+    const before = await feedTexts();
+    const button = page.locator(".message.user").getByRole("button");
+    await button.click();
+
+    await expect(
+      page.getByText("Не удалось скопировать реплику. Попробуйте ещё раз."),
+    ).toBeVisible();
+    expect(
+      await app.evaluate(({ clipboard }) => clipboard.readText()),
+    ).toBe("previous clipboard text");
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveText("Копировать");
+    expect(await feedTexts()).toEqual(before);
+
+    // The button stays usable for a retry attempt.
+    await button.click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { clipboardWriteAttempts: number })
+              .clipboardWriteAttempts,
+        ),
+      )
+      .toBe(2);
+    await expect(
+      page.getByText("Не удалось скопировать реплику. Попробуйте ещё раз."),
+    ).toBeVisible();
+    expect(
+      await app.evaluate(({ clipboard }) => clipboard.readText()),
+    ).toBe("previous clipboard text");
+    expect(await feedTexts()).toEqual(before);
+  } finally {
+    await closeBuddy(app, "SD-015");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("copy stays available while recording and waiting for a reply", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await sendFirstVoiceTurn(page);
+
+    const readClipboard = () =>
+      app!.evaluate(({ clipboard }) => clipboard.readText());
+    const turns: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+    });
+    await page.evaluate(() => {
+      const state = window as unknown as { turnFetchCount: number };
+      state.turnFetchCount = 0;
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (String(input).includes("/v1/turns")) {
+          state.turnFetchCount += 1;
+          await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
+        }
+        return originalFetch(input, init);
+      };
+    });
+    const turnFetchCount = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { turnFetchCount: number }).turnFetchCount,
+      );
+
+    const userCopy = page
+      .locator(".message.user")
+      .first()
+      .getByRole("button");
+    const buddyCopy = page
+      .locator(".message.buddy")
+      .first()
+      .getByRole("button");
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(userCopy).toBeEnabled();
+    await userCopy.click();
+    await expect(userCopy).toHaveText("Скопировано");
+    expect(await readClipboard()).toBe("I like to practice English");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    expect(turns).toEqual([]);
+
+    await page.keyboard.up("Space");
+    await expect(page.getByText("Ждём ответ Buddy…")).toBeVisible();
+    await expect(buddyCopy).toBeEnabled();
+    await buddyCopy.click();
+    await expect(buddyCopy).toHaveText("Скопировано");
+    await expect(userCopy).toHaveText("Копировать");
+    expect(await readClipboard()).toBe("That sounds great!");
+    expect(await turnFetchCount()).toBe(1);
+
+    await expect(
+      page.getByText("I remember your English practice."),
+    ).toBeVisible();
+    await expect(page.locator(".message")).toHaveCount(4);
+    expect(await turnFetchCount()).toBe(1);
+    expect(turns).toEqual(["POST"]);
+    expect(await readClipboard()).toBe("That sounds great!");
+  } finally {
+    await closeBuddy(app, "copy-during-recording-waiting");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("denial and early keyup leave recording inactive", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server: ChildProcess | undefined;

@@ -20,6 +20,19 @@ export function isTrustedAudioPermission(attempt: PermissionAttempt): boolean {
   return attempt.mediaTypes.length > 0 && attempt.mediaTypes.every((type) => type === 'audio');
 }
 
+export type ClipboardWriteAttempt = {
+  /** Electron permission name: `clipboard-sanitized-write`. */
+  permission: string;
+  origin: string;
+  isMainFrame: boolean;
+};
+
+export function isTrustedClipboardWritePermission(attempt: ClipboardWriteAttempt): boolean {
+  if (attempt.permission !== 'clipboard-sanitized-write') return false;
+  if (!attempt.isMainFrame) return false;
+  return originOf(attempt.origin) === BUDDY_ORIGIN;
+}
+
 export function isTrustedNavigation(url: string): boolean {
   return originOf(url) === BUDDY_ORIGIN;
 }

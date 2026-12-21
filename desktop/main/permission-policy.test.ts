@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import {
+  BUDDY_ORIGIN,
+  isTrustedAudioPermission,
+  isTrustedClipboardWritePermission,
+  isTrustedNavigation,
+} from './permission-policy';
 
 const trustedAudio = {
   permission: 'media',
@@ -35,6 +40,33 @@ test('denies media requests outside the Buddy origin', () => {
 
 test('denies media requests from sub frames', () => {
   assert.equal(isTrustedAudioPermission({ ...trustedAudio, isMainFrame: false }), false);
+});
+
+const trustedClipboardWrite = {
+  permission: 'clipboard-sanitized-write',
+  origin: `${BUDDY_ORIGIN}/`,
+  isMainFrame: true,
+};
+
+test('allows clipboard writes for the main frame of the Buddy origin', () => {
+  assert.equal(isTrustedClipboardWritePermission(trustedClipboardWrite), true);
+  assert.equal(isTrustedClipboardWritePermission({ ...trustedClipboardWrite, origin: BUDDY_ORIGIN }), true);
+});
+
+test('denies clipboard writes for other permissions', () => {
+  for (const permission of ['clipboard-read', 'media', 'geolocation', 'notifications']) {
+    assert.equal(isTrustedClipboardWritePermission({ ...trustedClipboardWrite, permission }), false, permission);
+  }
+});
+
+test('denies clipboard writes outside the Buddy origin', () => {
+  for (const origin of ['http://localhost:8080', 'http://127.0.0.1:8081', 'https://example.com', '', 'not a url']) {
+    assert.equal(isTrustedClipboardWritePermission({ ...trustedClipboardWrite, origin }), false, origin);
+  }
+});
+
+test('denies clipboard writes from sub frames', () => {
+  assert.equal(isTrustedClipboardWritePermission({ ...trustedClipboardWrite, isMainFrame: false }), false);
 });
 
 test('navigation stays on the Buddy origin', () => {

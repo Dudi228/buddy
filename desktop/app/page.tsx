@@ -15,6 +15,8 @@ export default function Home() {
   const [notice, setNotice] = useState('Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.');
   const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
   const [starterTopic, setStarterTopic] = useState<string | null>(null);
+  const [copiedMessage, setCopiedMessage] = useState<number | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const spaceHeld = useRef(false);
@@ -66,6 +68,19 @@ export default function Home() {
       setStatus('ready');
       setNotice(retryable ? 'Не удалось отправить запись. Повторите отправку или запишите новую реплику.' : 'Не удалось разобрать запись. Запишите реплику заново.');
     }
+  };
+
+  const copyMessage = async (index: number, text: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setNotice('Не удалось скопировать реплику. Попробуйте ещё раз.');
+      return;
+    }
+    setCopiedMessage(index);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedMessage(null), 2000);
   };
 
   const startNewConversation = () => {
@@ -120,6 +135,10 @@ export default function Home() {
     setStarterTopic(pickStarterTopic());
   }, []);
 
+  useEffect(() => () => {
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+  }, []);
+
   useEffect(() => {
     void fetch('/healthz').then((response) => {
       if (!response.ok) throw new Error('health check failed');
@@ -170,7 +189,7 @@ export default function Home() {
           <p className="starter-topic-question" lang="en">{starterTopic}</p>
           <button onClick={() => setStarterTopic((current) => pickStarterTopic(current))}>Другая тема</button>
         </aside>}
-      </> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p></article>)}
+      </> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="message-header"><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><button type="button" className="copy" onClick={() => void copyMessage(index, message.text)}>{copiedMessage === index ? 'Скопировано' : 'Копировать'}</button></div><p lang="en">{message.text}</p></article>)}
       {status === 'waiting' && <p className="waiting">Ждём ответ Buddy…</p>}
     </section>
     <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}{failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}<span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}</footer>
