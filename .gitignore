@@ -7,3 +7,6 @@ e2e/node_modules/
 desktop/.next/
 desktop/out/
 desktop/dist/
+
+/go*.linux-*.tar.gz
+homework.mp4

@@ -20,6 +20,7 @@ type fakeAI struct {
 	calls             []string
 	mode              string
 	difficulty        SpeechDifficulty
+	partner           Partner
 	err               error
 	replyErr          error
 }
@@ -30,10 +31,11 @@ func (f *fakeAI) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, difficulty SpeechDifficulty) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, difficulty SpeechDifficulty, partner Partner) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
 	f.difficulty = difficulty
+	f.partner = partner
 	if f.replyErr != nil {
 		return "", f.replyErr
 	}
@@ -369,11 +371,11 @@ func TestReplyRejectsOversizedRequestAndTooManyMessages(t *testing.T) {
 
 func TestReplyErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		aiErr   error
-		reply   string
-		code    string
-		status  int
+		name   string
+		aiErr  error
+		reply  string
+		code   string
+		status int
 	}{
 		{"rate limit", ErrGroqRateLimit, "", "rate_limited", 429},
 		{"timeout", context.DeadlineExceeded, "", "timeout", 504},
@@ -399,4 +401,25 @@ func textHeader(name, filename, contentType string) textproto.MIMEHeader {
 	h.Set("Content-Disposition", "form-data; name=\""+name+"\"; filename=\""+filename+"\"")
 	h.Set("Content-Type", contentType)
 	return h
+}
+
+func TestPartnerSelection(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  Partner
+	}{
+		{"", PartnerBuddy}, {`,"partner":"buddy"`, PartnerBuddy}, {`,"partner":"mia"`, PartnerMia},
+		{`,"partner":"other"`, ""}, {`,"partner":true`, ""}, {`,"partner":null`, ""}, {`,"difficulty":null`, ""},
+	} {
+		fake := &fakeAI{transcript: "hi", reply: "ok"}
+		rr := httptest.NewRecorder()
+		newReplyHandler(fake).ServeHTTP(rr, replyRequest(t, `{"transcript":"hi"`+tc.field+"}", "application/json"))
+		if tc.want == "" {
+			if rr.Code != 400 || len(fake.calls) != 0 || decodeBody(t, rr)["code"] != "invalid_request" {
+				t.Errorf("%s: expected rejection before AI, got %d %v", tc.field, rr.Code, fake.calls)
+			}
+		} else if rr.Code != 200 || fake.partner != tc.want {
+			t.Errorf("%s: status=%d partner=%s", tc.field, rr.Code, fake.partner)
+		}
+	}
 }

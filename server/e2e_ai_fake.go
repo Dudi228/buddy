@@ -102,7 +102,7 @@ func (ai *e2eFakeAI) Transcribe(ctx context.Context, audio []byte) (string, erro
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(ctx context.Context, history []DialogueMessage, _ string, difficulty SpeechDifficulty) (string, error) {
+func (ai *e2eFakeAI) Reply(ctx context.Context, history []DialogueMessage, transcript string, difficulty SpeechDifficulty, partner Partner) (string, error) {
 	if err := waitDelay(ctx, ai.replyDelay); err != nil {
 		return "", err
 	}
@@ -113,6 +113,15 @@ func (ai *e2eFakeAI) Reply(ctx context.Context, history []DialogueMessage, _ str
 		return "", context.DeadlineExceeded
 	}
 	ai.lastHistory = append([]DialogueMessage(nil), history...)
+	if partner == PartnerMia {
+		if difficulty == DifficultyComplex {
+			return "Welcome to our cafe! Would you prefer a velvety latte or a bold espresso today?", nil
+		}
+		return "Welcome! What size coffee would you like?", nil
+	}
+	if transcript == "Let's practise ordering coffee" {
+		return "Try saying ‘Could I have a latte, please?’", nil
+	}
 	if difficulty == DifficultyComplex {
 		return "That sounds wonderful, and I would love to hear what makes English practice enjoyable for you.", nil
 	}

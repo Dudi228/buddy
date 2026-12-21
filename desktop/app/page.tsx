@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { downloadConversation } from './export';
 import { pickStarterTopic } from './starter-topics';
 
-type Message = { role: 'user' | 'buddy'; text: string };
+import { author, partners, type Partner, type Message } from './partners';
 type Status = 'ready' | 'recording' | 'transcribing' | 'generatingReply';
 type SpeechDifficulty = 'simple' | 'complex';
 type FailedTranscription = { audio: Blob; history: Message[]; retryable: boolean };
@@ -55,6 +56,8 @@ function retryableStatus(status: number): boolean {
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus] = useState<Status>('ready');
+  const [opening, setOpening] = useState(false);
+  const [partner, setPartner] = useState<Partner>('buddy');
   const [difficulty, setDifficulty] = useState<SpeechDifficulty>('simple');
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -83,12 +86,14 @@ export default function Home() {
   const lastDraftAt = useRef(0);
   const draftTimer = useRef<number | null>(null);
   const stopTimer = useRef<number | null>(null);
+  const meter = useRef<HTMLMeterElement>(null);
   const detector = useRef<VoiceDetector | null>(null);
 
   statusRef.current = status;
   messagesRef.current = messages;
 
   const stopDetector = () => {
+    if (meter.current) meter.current.value = 0;
     const active = detector.current;
     if (!active) return;
     window.clearInterval(active.timer);
@@ -187,11 +192,14 @@ export default function Home() {
             }
             rms = Math.sqrt(sum / byteData.length);
           }
+          const track = stream.getAudioTracks?.()[0];
+          if (track && (!track.enabled || track.muted || track.readyState !== 'live')) rms = 0;
+          if (meter.current) meter.current.value = Math.min(1, Math.sqrt(2 * rms));
           const now = Date.now();
           if (rms > speechThreshold) current.lastVoice = now;
           current.speechActive = now - current.lastVoice <= speechHoldMs;
         } catch {
-          /* Keep the fallback behaviour if the analyser fails. */
+          stopDetector();
         }
       }, detectorIntervalMs);
       detector.current = current;
@@ -200,6 +208,86 @@ export default function Home() {
       detector.current = null;
     }
   };
+
+  // Preview owns its stream. Only a recording can start the draft timer.
+  const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
+  const [inputId, setInputId] = useState('');
+  const [previewing, setPreviewing] = useState(false);
+  const previewStream = useRef<MediaStream | null>(null);
+  const previewVersion = useRef(0);
+  const deviceVersion = useRef(0);
+  const selectedInput = useRef('');
+
+  const stopPreview = () => {
+    previewVersion.current++;
+    if (previewStream.current) {
+      previewStream.current.getTracks().forEach(track => track.stop());
+      previewStream.current = null;
+      stopDetector();
+    }
+    setPreviewing(false);
+  };
+
+  const refreshInputs = async () => {
+    const version = ++deviceVersion.current;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (version !== deviceVersion.current) return;
+      const available = devices.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default');
+      setInputs(available);
+      if (selectedInput.current && !available.some(d => d.deviceId === selectedInput.current)) {
+        selectedInput.current = '';
+        setInputId('');
+        stopPreview();
+        setNotice('Микрофон отключён. Выбран системный вход.');
+      }
+    } catch {
+      // The default device can still be opened without device enumeration.
+    }
+  };
+
+  const openInput = (id: string) => navigator.mediaDevices.getUserMedia({
+    audio: {autoGainControl: false, ...(id ? {deviceId: {exact: id}} : {})},
+    video: false,
+  });
+
+  const startPreview = async (id: string) => {
+    stopPreview();
+    const version = previewVersion.current;
+    setPreviewing(true);
+    setNotice('');
+    try {
+      const stream = await openInput(id);
+      if (version !== previewVersion.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      previewStream.current = stream;
+      startDetector(stream);
+      void refreshInputs();
+      if (!detector.current) {
+        stopPreview();
+        setNotice('Шкала недоступна на этом устройстве.');
+      }
+    } catch {
+      if (version !== previewVersion.current) return;
+      stopPreview();
+      setNotice('Не удалось проверить микрофон. Проверьте подключение и разрешение на доступ.');
+    }
+  };
+
+  useEffect(() => {
+    const media = navigator.mediaDevices;
+    void refreshInputs();
+    media?.addEventListener?.('devicechange', refreshInputs);
+    window.addEventListener('blur', stopPreview);
+    return () => {
+      deviceVersion.current++;
+      media?.removeEventListener?.('devicechange', refreshInputs);
+      window.removeEventListener('blur', stopPreview);
+      stopPreview();
+    };
+  }, []);
 
   const startDraftRuntime = (stream: MediaStream, token: number) => {
     acceptingDrafts.current = true;
@@ -227,13 +315,16 @@ export default function Home() {
       const response = await fetch('/v1/replies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transcript, history, difficulty: difficultyValue }),
+        body: JSON.stringify({
+          transcript, difficulty: difficultyValue, partner,
+          history: history.map(({role, text}) => ({role, text})),
+        }),
       });
       if (!response.ok) throw new TurnFailure(retryableStatus(response.status));
       const result = await response.json() as { reply?: string };
       const reply = (result.reply ?? '').trim();
       if (!reply) throw new TurnFailure(true);
-      setMessages((current) => [...current, { role: 'buddy', text: reply }]);
+      setMessages((current) => [...current, { role: 'buddy', text: reply, partner }]);
       setFailedReply(null);
       setStatus('ready');
       statusRef.current = 'ready';
@@ -243,7 +334,7 @@ export default function Home() {
       setFailedReply(retryable ? { transcript, history: [...history] } : null);
       setStatus('ready');
       statusRef.current = 'ready';
-      setNotice(retryable ? 'Не удалось получить ответ Buddy. Попробуйте ещё раз.' : 'Не удалось получить ответ Buddy.');
+      setNotice('Не удалось получить ответ ' + partners[partner].name + (retryable ? '. Попробуйте ещё раз.' : '. Начните новый разговор.'));
     }
   };
 
@@ -319,7 +410,7 @@ export default function Home() {
     cancelledToken.current = recorderToken.current ?? sessionToken.current;
     recorderToken.current = null;
     sessionToken.current += 1;
-    pendingStart.current = null;
+    pendingStart.current = null; setOpening(false);
     if (stopTimer.current !== null) {
       window.clearTimeout(stopTimer.current);
       stopTimer.current = null;
@@ -351,6 +442,8 @@ export default function Home() {
   };
 
   const startNewConversation = () => {
+    setCopiedMessage(null);
+    setStarterTopic(pickStarterTopic());
     setMessages([]);
     setFailedTranscription(null);
     setFailedReply(null);
@@ -359,20 +452,25 @@ export default function Home() {
   };
 
   const startRecording = async (fromSpace = false) => {
-    if (status !== 'ready' || messages.length >= maxHistoryMessages) {
+    if (pendingStart.current || status !== 'ready' || messages.length >= maxHistoryMessages || messages.at(-1)?.role === 'user') {
       if (messages.length >= maxHistoryMessages) setNotice('История заполнена. Начните новый разговор.');
       return;
     }
     stopDraftRuntime();
+    stopPreview();
     const token = ++sessionToken.current;
     pendingStart.current = { token, fromSpace };
+    setOpening(true);
+    let acquired: MediaStream | undefined;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const stream = await openInput(inputId);
+      acquired = stream;
       if (pendingStart.current?.token !== token || (fromSpace && !spaceHeld.current)) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
-      pendingStart.current = null;
+      pendingStart.current = null; setOpening(false);
+      void refreshInputs();
       const mediaRecorder = new MediaRecorder(stream);
       recorderMime.current = mediaRecorder.mimeType || 'audio/webm';
       chunks.current = [];
@@ -382,12 +480,13 @@ export default function Home() {
       setFailedTranscription(null);
       setFailedReply(null);
       mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size) {
+        if (recorderToken.current === token && event.data.size) {
           chunks.current.push(event.data);
           hasNewAudio.current = true;
         }
       };
       mediaRecorder.onerror = () => {
+        if (recorderToken.current !== token) return;
         cancelledToken.current = token;
         sessionToken.current += 1;
         recorderToken.current = null;
@@ -400,6 +499,7 @@ export default function Home() {
         setNotice('Запись прервалась. Попробуйте ещё раз.');
       };
       mediaRecorder.onstop = () => {
+        if (recorderToken.current !== token) return;
         if (stopTimer.current !== null) {
           window.clearTimeout(stopTimer.current);
           stopTimer.current = null;
@@ -419,10 +519,12 @@ export default function Home() {
       setNotice('Идёт запись. Отпустите пробел или нажмите «Остановить и отправить».');
       startDraftRuntime(stream, token);
     } catch {
-      pendingStart.current = null;
+      acquired?.getTracks().forEach(track => track.stop());
+      if (sessionToken.current !== token) return;
+      pendingStart.current = null; setOpening(false);
       setStatus('ready');
       statusRef.current = 'ready';
-      setNotice('Не удалось включить микрофон. Разрешите Buddy доступ: Системные настройки macOS → Конфиденциальность и безопасность → Микрофон.');
+      setNotice('Не удалось включить микрофон. Разрешите Buddy доступ к микрофону в настройках системы и проверьте выбранное устройство.');
     }
   };
 
@@ -443,7 +545,7 @@ export default function Home() {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      if (event.code !== 'Space' || event.repeat || spaceHeld.current || (event.target as HTMLElement)?.matches('button, input, textarea')) return;
+      if (event.code !== 'Space' || event.repeat || spaceHeld.current || (event.target as HTMLElement)?.matches('button, input, textarea, select')) return;
       event.preventDefault(); spaceHeld.current = true; void startRecording(true);
     };
     const up = (event: KeyboardEvent) => {
@@ -451,7 +553,7 @@ export default function Home() {
       event.preventDefault();
       spaceHeld.current = false;
       if (pendingStart.current?.fromSpace) {
-        pendingStart.current = null;
+        pendingStart.current = null; setOpening(false);
         sessionToken.current += 1;
         return;
       }
@@ -467,14 +569,19 @@ export default function Home() {
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur); };
   });
 
+  const feed = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  }, [messages, draft, status]);
+
   const historyFull = messages.length >= maxHistoryMessages;
-  const busy = status === 'transcribing' || status === 'generatingReply';
+  const busy = opening || status === 'transcribing' || status === 'generatingReply';
   const statusText = status === 'recording'
     ? 'Говорите по-английски.'
     : status === 'transcribing'
       ? 'Распознаю речь…'
       : status === 'generatingReply'
-        ? 'Buddy готовит ответ'
+        ? partners[partner].name + ' готовит ответ'
         : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.';
 
   return <main className="shell">
@@ -488,20 +595,33 @@ export default function Home() {
           type="button"
           className={difficulty === 'simple' ? 'selected' : ''}
           aria-pressed={difficulty === 'simple'}
-          disabled={status !== 'ready'}
+          disabled={opening || status !== 'ready'}
           onClick={(event) => { setDifficulty('simple'); event.currentTarget.blur(); }}
         >Простая речь</button>
         <button
           type="button"
           className={difficulty === 'complex' ? 'selected' : ''}
           aria-pressed={difficulty === 'complex'}
-          disabled={status !== 'ready'}
+          disabled={opening || status !== 'ready'}
           onClick={(event) => { setDifficulty('complex'); event.currentTarget.blur(); }}
         >Сложная речь</button>
       </div>
-      {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
+      <button className="secondary" disabled={!messages.length} onClick={() => downloadConversation(messages.map(m => ({
+        author: author(m), text: m.text,
+      })))}>Скачать .md</button>
+      {messages.length > 0 && <button className="secondary"  disabled={opening || status !== 'ready'} onClick={startNewConversation}>Новый разговор</button>}
     </header>
-    <section className="conversation" aria-live="polite">
+    <div className="partners" role="group" aria-label="Собеседник">
+      {(Object.keys(partners) as Partner[]).map(id => (
+        <button key={id} type="button" aria-pressed={partner === id}
+          disabled={opening || status !== 'ready' || !!failedReply}
+          onClick={event => { setPartner(id); event.currentTarget.blur(); }}>
+          <img src={partners[id].avatar} alt="" width="38" height="38" />
+          <span>{partners[id].name}<small>{partners[id].description}</small></span>
+        </button>
+      ))}
+    </div>
+    <section ref={feed} className="conversation" aria-live="polite">
       {messages.length === 0 ? <>
         <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p>
         {starterTopic !== null && <aside className="starter-topic">
@@ -509,14 +629,36 @@ export default function Home() {
           <p className="starter-topic-question" lang="en">{starterTopic}</p>
           <button onClick={() => setStarterTopic((current) => pickStarterTopic(current))}>Другая тема</button>
         </aside>}
-      </> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="message-header"><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><button type="button" className="copy" onClick={() => void copyMessage(index, message.text)}>{copiedMessage === index ? 'Скопировано' : 'Копировать'}</button></div><p lang="en">{message.text}</p></article>)}
+      </> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="message-header"><div className="label">{message.role === 'buddy' && <img src={partners[message.partner].avatar} width="26" height="26" alt="" />}{author(message)}</div><button type="button" className="copy" onClick={() => void copyMessage(index, message.text)}>{copiedMessage === index ? 'Скопировано' : 'Копировать'}</button></div><p lang="en">{message.text}</p></article>)}
       {draft !== null && <article className="draft"><div className="label">Черновик</div><p lang="en">{draft}</p></article>}
     </section>
+    <div className="audio-panel">
+      <select aria-label="Микрофон" value={inputId} disabled={opening || status !== 'ready'}
+        onChange={event => {
+          const id = event.currentTarget.value;
+          selectedInput.current = id;
+          setInputId(id);
+          if (previewing) void startPreview(id);
+          event.currentTarget.blur();
+        }}>
+        <option value="">Системный микрофон</option>
+        {inputs.map((item, index) => <option key={item.deviceId} value={item.deviceId}>
+          {item.label || 'Микрофон ' + (index + 1)}
+        </option>)}
+      </select>
+      <button className="secondary" disabled={opening || status !== 'ready'} aria-pressed={previewing}
+        onClick={event => {
+          if (previewing) stopPreview();
+          else void startPreview(inputId);
+          event.currentTarget.blur();
+        }}>{previewing ? 'Завершить проверку' : 'Проверить микрофон'}</button>
+      <meter ref={meter} min={0} max={1} aria-label="Уровень микрофона" />
+    </div>
     <footer>
-      <button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={busy || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>
-      {failedTranscription?.retryable && <button onClick={() => void transcribeFinal(failedTranscription.audio, failedTranscription.history)} disabled={busy}>Повторить</button>}
+      <button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={busy || historyFull || messages.at(-1)?.role === 'user'}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>
+      {failedTranscription?.retryable && <button onClick={() => void transcribeFinal(failedTranscription.audio, failedTranscription.history)} disabled={busy || previewing}>Повторить</button>}
       {failedTranscription && !failedTranscription.retryable && <button onClick={() => setFailedTranscription(null)} disabled={busy}>Записать заново</button>}
-      {failedReply && <button onClick={() => void requestReply(failedReply.transcript, failedReply.history, difficulty)} disabled={busy}>Повторить</button>}
+      {failedReply && <button onClick={() => void requestReply(failedReply.transcript, failedReply.history, difficulty)} disabled={busy || previewing}>Повторить</button>}
       <span>{statusText}</span>
       <small className="groq-notice">{growthNotice}</small>
       {notice && <small>{notice}</small>}

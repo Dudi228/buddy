@@ -109,7 +109,9 @@ func TestTurnGroqTranscriptionOutcome(t *testing.T) {
 				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 			}
 			if tc.wantStatus == 200 {
-				var got struct{ Transcript string `json:"transcript"` }
+				var got struct {
+					Transcript string `json:"transcript"`
+				}
 				json.Unmarshal(rr.Body.Bytes(), &got)
 				if got.Transcript != tc.wantTranscript {
 					t.Fatalf("transcript=%q want %q", got.Transcript, tc.wantTranscript)
@@ -143,13 +145,13 @@ func TestGroqReplyContract(t *testing.T) {
 				t.Errorf("role %d = %q", i, payload.Messages[i].Role)
 			}
 		}
-		if payload.Messages[0].Content != simpleReplyPrompt {
+		if payload.Messages[0].Content != replySystemPrompt(DifficultySimple, PartnerBuddy) {
 			t.Errorf("system prompt = %q", payload.Messages[0].Content)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", DifficultySimple)
+	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", DifficultySimple, PartnerBuddy)
 	if err != nil || got != "Nice!" {
 		t.Fatalf("Reply = %q, %v", got, err)
 	}
@@ -176,7 +178,7 @@ func TestGroqReplyPromptsByDifficulty(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 		}))
-		if _, err := client.Reply(context.Background(), nil, "Hello", difficulty); err != nil {
+		if _, err := client.Reply(context.Background(), nil, "Hello", difficulty, PartnerBuddy); err != nil {
 			t.Fatalf("Reply(%s): %v", difficulty, err)
 		}
 	}
@@ -241,5 +243,40 @@ func TestGroqDeadline(t *testing.T) {
 	_, err := client.Transcribe(context.Background(), audioFixture(t, "electron-synthetic.webm"))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want deadline", err)
+	}
+}
+
+func TestGroqRolesAndDifficulty(t *testing.T) {
+	for _, tc := range []struct {
+		partner                Partner
+		instruction, forbidden string
+	}{
+		{PartnerBuddy, "suggest a useful phrase", "take the order"},
+		{PartnerMia, "take the order", "suggest a useful phrase"},
+	} {
+		for _, level := range []SpeechDifficulty{DifficultySimple, DifficultyComplex} {
+			const question = "Let's practise ordering coffee"
+			client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Messages []struct{ Role, Content string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload.Messages) != 2 {
+					t.Errorf("bad chat request: %v", err)
+					return
+				}
+				system := payload.Messages[0]
+				style := simpleReplyPrompt
+				if level == DifficultyComplex {
+					style = complexReplyPrompt
+				}
+				if system.Role != "system" || !strings.Contains(system.Content, tc.instruction) || strings.Contains(system.Content, tc.forbidden) || !strings.Contains(system.Content, style) || payload.Messages[1].Content != question {
+					t.Errorf("unexpected messages for %s/%s: %+v", tc.partner, level, payload.Messages)
+				}
+				io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+			}))
+			if _, err := client.Reply(context.Background(), nil, question, level, tc.partner); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

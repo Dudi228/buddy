@@ -32,7 +32,7 @@ func TestGroqElectronWebMOpusSmoke(t *testing.T) {
 	if !strings.Contains(lowerTranscript, "guitar") && !strings.Contains(lowerTranscript, "play") {
 		t.Fatalf("transcript did not contain an expected phrase word")
 	}
-	if _, err := groq.Reply(context.Background(), nil, transcript, DifficultySimple); err != nil {
+	if _, err := groq.Reply(context.Background(), nil, transcript, DifficultySimple, PartnerBuddy); err != nil {
 		t.Fatal(err)
 	}
 }

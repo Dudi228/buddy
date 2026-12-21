@@ -191,23 +191,29 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 }
 
 const (
-	simpleReplyPrompt  = "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Reply in short phrases using everyday vocabulary and simple constructions. End with a brief conversational question or comment. Do not correct or explain the user's English."
-	complexReplyPrompt = "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Reply using more varied vocabulary and more developed formulations on the same topic. End with a conversational question or comment. Do not correct or explain the user's English."
+	teacherPrompt      = "You are Buddy, a friendly English teacher. Help the learner practise everyday situations. If asked to practise a coffee order, suggest a useful phrase and invite the learner to try it."
+	baristaPrompt      = "You are Mia, a barista in a neighbourhood cafe. Stay in character. When the customer wants to practise ordering coffee, take the order and ask about size or milk. Do not teach or give sample phrases."
+	simpleReplyPrompt  = "Reply in short phrases using everyday vocabulary and simple constructions."
+	complexReplyPrompt = "Reply using more varied vocabulary and more developed formulations on the same topic."
 )
 
-func replySystemPrompt(difficulty SpeechDifficulty) string {
-	if difficulty == DifficultyComplex {
-		return complexReplyPrompt
+func replySystemPrompt(difficulty SpeechDifficulty, partner Partner) string {
+	role, style := teacherPrompt, simpleReplyPrompt
+	if partner == PartnerMia {
+		role = baristaPrompt
 	}
-	return simpleReplyPrompt
+	if difficulty == DifficultyComplex {
+		style = complexReplyPrompt
+	}
+	return role + " Continue the conversation naturally in English. " + style + " End with a conversational question or comment. Do not correct or explain the user's English."
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, difficulty SpeechDifficulty) (string, error) {
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, difficulty SpeechDifficulty, partner Partner) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: replySystemPrompt(difficulty)}}
+	messages := []chatMessage{{Role: "system", Content: replySystemPrompt(difficulty, partner)}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {

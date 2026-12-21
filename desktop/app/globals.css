@@ -33,3 +33,40 @@ button.recording { background: #a64b3c; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }
+.secondary { background: transparent; padding: 9px 13px; font-size: 14px; color: #355442; border: 1px solid #ccc9bd; }
+.secondary:hover:enabled { background: #e8ebe1; }
+.audio-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #dedbd2; }
+.audio-panel meter { flex: 1; min-width: 90px; height: 14px; appearance: none; }
+.audio-panel meter::-webkit-meter-bar { background: #e2dfd5; border: none; height: 10px; border-radius: 6px; }
+.audio-panel meter::-webkit-meter-optimum-value { background: #397c58; border-radius: 6px; transition: width 80ms linear; }
+.audio-panel select { color: #355442; border: 1px solid #ccc9bd; background: #fbfaf6; font: inherit; font-size: 14px; padding: 8px; border-radius: 9px; max-width: min(260px,100%); }
+.audio-panel button[aria-pressed=true] { background: #ddeade; }
+.shell { height: 100dvh; min-height: 580px; padding-block: 16px; }
+header { padding-bottom: 12px; }
+.conversation { min-height: 150px; padding-block: 16px; }
+.empty { margin: 10px 0; }
+.starter-topic { margin: 12px auto; padding: 12px; }
+footer { padding-top: 12px; gap: 8px 14px; }
+footer span { flex: 1; font-size: 14px; min-width: 165px; }
+footer small { font-size: 12px; }
+@media (max-width: 790px) {
+  .shell { padding: 12px; min-height: 640px; }
+  .brand img:first-child { width: 36px; height: auto; }
+  .brand img:last-child { width: 84px; height: auto; }
+  .audio-panel select { max-width: 48%; }
+}
+.partners { display: flex; gap: 12px; margin-top: 12px; }
+.partners button { display: flex; flex: 1; align-items: center; gap: 12px; padding: 8px 14px; background: #fbfaf6; color: #355442; border: 1px solid #dedbd2; text-align: left; }
+.partners button img { object-fit: contain; }
+.partners button[aria-pressed=true] { border-color: #3e5b4b; background: #e4ede3; }
+.partners button[aria-pressed=true]::after { content: '✓'; margin-left: auto; }
+.partners small { display: block; font-size: 13px; font-weight: normal; color: #595e54; margin-top: 2px; }
+.message .label { display: flex; align-items: center; gap: 7px; }
+.message .label img { object-fit: contain; }
+.message { margin-bottom: 16px; }
+.message.buddy { border-left: 3px solid #9db5a2; padding-left: 16px; }
+.message p, .draft p { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .partners button { padding: 6px; gap: 6px; }
+  .partners small { font-size: 12px; }
+}

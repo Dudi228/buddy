@@ -21,6 +21,13 @@ const (
 	maxTranscript  = 16 << 10
 )
 
+type Partner string
+
+const (
+	PartnerBuddy Partner = "buddy"
+	PartnerMia   Partner = "mia"
+)
+
 type SpeechDifficulty string
 
 const (
@@ -41,7 +48,7 @@ func normalizeDifficulty(value string) (SpeechDifficulty, bool) {
 
 type TurnAI interface {
 	Transcribe(context.Context, []byte) (string, error)
-	Reply(context.Context, []DialogueMessage, string, SpeechDifficulty) (string, error)
+	Reply(context.Context, []DialogueMessage, string, SpeechDifficulty, Partner) (string, error)
 }
 
 type turnHistoryObserver interface {
@@ -124,15 +131,21 @@ func newReplyHandler(ai TurnAI) http.Handler {
 		var request struct {
 			Transcript string            `json:"transcript"`
 			History    []DialogueMessage `json:"history"`
-			Difficulty string            `json:"difficulty"`
+			Difficulty *string           `json:"difficulty"`
+			Partner    *Partner          `json:"partner"`
 		}
-		if err := json.Unmarshal(body, &request); err != nil {
+		// Missing fields use the original defaults. Explicit null is invalid.
+		defaultPartner := PartnerBuddy
+		request.Partner = &defaultPartner
+		request.Difficulty = new(string)
+		if err := json.Unmarshal(body, &request); err != nil || request.Partner == nil || request.Difficulty == nil {
 			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
 			return
 		}
 		transcript := strings.TrimSpace(request.Transcript)
-		difficulty, ok := normalizeDifficulty(strings.TrimSpace(request.Difficulty))
-		if transcript == "" || len(transcript) > maxTranscript || !validHistory(request.History) || !ok {
+		difficulty, ok := normalizeDifficulty(strings.TrimSpace(*request.Difficulty))
+		partner := *request.Partner
+		if (partner != PartnerBuddy && partner != PartnerMia) || transcript == "" || len(transcript) > maxTranscript || !validHistory(request.History) || !ok {
 			writeTurnError(w, turnError{"invalid_request", http.StatusBadRequest})
 			return
 		}
@@ -140,7 +153,7 @@ func newReplyHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), request.History, transcript, difficulty)
+		reply, err := ai.Reply(r.Context(), request.History, transcript, difficulty, partner)
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return
